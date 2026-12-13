@@ -1,0 +1,50 @@
+{{- $ctx := dict "nom" "redis" "racine" $ }}
+# Redis : cache du catalogue, compteurs du rate limiting, statistiques d'analytics.
+# Aucune persistance VOLONTAIREMENT : tout ce qu'il contient se reconstruit (le cache se
+# remplit, les statistiques se recalculent en relisant le journal Kafka).
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  selector:
+    {{- include "ticketflow.selecteur" $ctx | nindent 4 }}
+  ports:
+    - { name: redis, port: 6379 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ticketflow.selecteur" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ticketflow.etiquettes" $ctx | nindent 8 }}
+    spec:
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 999, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: redis
+          image: {{ .Values.redis.image }}
+          args: ["--save", "", "--appendonly", "no", "--maxmemory", "200mb", "--maxmemory-policy", "allkeys-lru"]
+          ports:
+            - { name: redis, containerPort: 6379 }
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: redis }
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.redis.resources | nindent 12 }}
+          securityContext:
+            {{- include "ticketflow.securiteConteneur" . | nindent 12 }}

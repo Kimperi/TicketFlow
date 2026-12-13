@@ -1,0 +1,12 @@
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+frontend/dist
+.git
+.github
+deploy/terraform
+docs
+tests
+**/tests
+*.md
+!services/**/README.md

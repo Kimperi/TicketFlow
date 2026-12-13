@@ -1,0 +1,48 @@
+{{- if .Values.mailpit.actif }}
+{{- $ctx := dict "nom" "mailpit" "racine" $ }}
+# Faux serveur SMTP de démonstration : les emails (billets) sont lisibles sur le port 8025.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailpit
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  selector:
+    {{- include "ticketflow.selecteur" $ctx | nindent 4 }}
+  ports:
+    - { name: smtp, port: 1025 }
+    - { name: web, port: 8025 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mailpit
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ticketflow.selecteur" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ticketflow.etiquettes" $ctx | nindent 8 }}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: mailpit
+          image: {{ .Values.mailpit.image }}
+          ports:
+            - { name: smtp, containerPort: 1025 }
+            - { name: web, containerPort: 8025 }
+          readinessProbe:
+            tcpSocket: { port: smtp }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+          securityContext:
+            {{- include "ticketflow.securiteConteneur" . | nindent 12 }}
+{{- end }}

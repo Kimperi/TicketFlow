@@ -1,0 +1,20 @@
+{{- /* Garde-fous : une valeur obligatoire oubliée échoue à l'installation, pas au démarrage des pods. */ -}}
+{{- if not .Values.image.tag }}{{ fail "image.tag est obligatoire (ex. le SHA du commit)" }}{{ end }}
+{{- if and (not .Values.postgres.interne) (not .Values.postgres.hote) }}
+{{- fail "postgres.hote est obligatoire quand postgres.interne=false (sortie Terraform rds_hote)" }}
+{{- end }}
+{{- with .Values.applications.notification }}
+{{- if and (eq (dig "env" "STOCKAGE" "local" .) "s3") (not (dig "env" "S3_BUCKET" "" .)) }}
+{{- fail "applications.notification.env.S3_BUCKET est obligatoire avec STOCKAGE=s3" }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ticketflow-config
+  labels:
+    {{- include "ticketflow.etiquettes" (dict "nom" "config" "racine" $) | nindent 4 }}
+data:
+  {{- range $cle, $valeur := .Values.config }}
+  {{ $cle }}: {{ $valeur | quote }}
+  {{- end }}

@@ -1,0 +1,64 @@
+{{- if .Values.postgres.interne }}
+{{- $ctx := dict "nom" "postgres" "racine" $ }}
+# PostgreSQL du cluster (local uniquement ; sur AWS : RDS, postgres.interne=false).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "ticketflow.selecteur" $ctx | nindent 4 }}
+  ports:
+    - { name: postgres, port: 5432 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ticketflow.selecteur" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ticketflow.etiquettes" $ctx | nindent 8 }}
+    spec:
+      enableServiceLinks: false
+      securityContext: { fsGroup: 70, fsGroupChangePolicy: OnRootMismatch }
+      containers:
+        - name: postgres
+          image: {{ .Values.postgres.image }}
+          args: ["-c", "max_connections=300"]
+          env:
+            - { name: POSTGRES_USER, value: {{ .Values.postgres.administrateur | quote }} }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "ticketflow.secret" . }}, key: postgres-admin } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", {{ .Values.postgres.administrateur | quote }}] }
+            periodSeconds: 5
+          livenessProbe:
+            exec: { command: ["pg_isready", "-U", {{ .Values.postgres.administrateur | quote }}] }
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
+          volumeMounts:
+            - { name: donnees, mountPath: /var/lib/postgresql/data }
+  volumeClaimTemplates:
+    - metadata: { name: donnees }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- include "ticketflow.classeStockage" . | nindent 8 }}
+        resources: { requests: { storage: {{ .Values.postgres.stockage }} } }
+{{- end }}

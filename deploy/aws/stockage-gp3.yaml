@@ -1,0 +1,16 @@
+# StorageClass par défaut du cluster EKS : volumes EBS gp3 (moins chers et plus rapides que gp2).
+# Depuis Kubernetes 1.30, EKS ne marque plus aucune classe « par défaut » sur un nouveau cluster.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+  tagSpecification_1: "Project=ticketflow"   # coût du projet visible dans Cost Explorer
+reclaimPolicy: Delete                 # supprimer le PVC supprime le volume EBS (pas de coût oublié)
+volumeBindingMode: WaitForFirstConsumer   # volume créé dans la zone du nœud qui héberge le pod
+allowVolumeExpansion: true

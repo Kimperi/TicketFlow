@@ -1,0 +1,12 @@
+# Copier en terraform.tfvars (ignoré par git) et adapter.
+email_alertes = "vous@exemple.ma"
+
+# Conseillé : n'ouvrir l'API Kubernetes qu'à votre adresse IP (curl -s https://checkip.amazonaws.com)
+# acces_api_cidrs = ["203.0.113.10/32"]
+
+# Déploiement continu depuis GitHub Actions (facultatif)
+# github_depot = "mon-compte/ticketflow"
+# creer_fournisseur_oidc = false   # si le compte a déjà un fournisseur OIDC GitHub
+
+# Nœuds Spot : environ 60 % moins chers, mais AWS peut les reprendre avec 2 minutes de préavis
+# capacite_noeuds = "SPOT"

@@ -1,0 +1,36 @@
+# AWS (EKS) : surcharges de values.yaml. Les valeurs propres à VOTRE infrastructure (registre,
+# hôte RDS, bucket) ne sont pas dans le dépôt : scripts/aws-up.sh les lit dans les sorties
+# Terraform et les passe à Helm (--set), puis les note dans la ConfigMap « ticketflow-infra »
+# pour les déploiements suivants faits par GitHub Actions.
+
+image:
+  registre: ""                # <compte>.dkr.ecr.eu-west-3.amazonaws.com/
+  tag: ""                     # SHA du commit
+  pullPolicy: IfNotPresent
+
+# PostgreSQL managé (RDS) au lieu du StatefulSet : le Job init-bases y crée les 6 bases.
+postgres:
+  interne: false
+  hote: ""                    # sortie Terraform rds_hote
+  administrateur: ticketflow_admin
+  parametres: "?sslmode=require"   # RDS impose TLS (rds.force_ssl)
+
+stockage:
+  classe: gp3                 # StorageClass EBS gp3 (deploy/aws/stockage-gp3.yaml)
+
+ingress:
+  classe: traefik             # Traefik installé par scripts/aws-up.sh, derrière un Load Balancer AWS
+
+applications:
+  # 17 pods au plus par nœud t3.medium (limite d'adresses IP du CNI AWS) : le HPA est plafonné
+  # à 4 réplicas pour garder de la place aux mises à jour progressives.
+  gateway:
+    hpa: { actif: true, min: 2, max: 4, cpu: 60 }
+  reservation:
+    hpa: { actif: true, min: 2, max: 4, cpu: 60 }
+
+  notification:
+    env:
+      STOCKAGE: s3            # billets dans S3 (rôle IAM par EKS Pod Identity, aucune clé)
+      S3_BUCKET: ""           # sortie Terraform bucket_billets
+      AWS_REGION: eu-west-3

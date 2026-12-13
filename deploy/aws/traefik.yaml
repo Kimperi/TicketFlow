@@ -1,0 +1,18 @@
+# Valeurs du chart Helm Traefik sur EKS (installé par scripts/aws-up.sh).
+# Traefik est le même contrôleur d'Ingress qu'en local (k3s) : l'Ingress du chart TicketFlow
+# fonctionne à l'identique.
+service:
+  annotations:
+    # Network Load Balancer (couche 4) plutôt que l'ancien Classic Load Balancer.
+    service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    # Tag de projet sur le Load Balancer : retrouvé par la vérification de scripts/aws-down.sh.
+    service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags: Project=ticketflow
+
+providers:
+  kubernetesIngress:
+    publishedService:
+      enabled: true   # l'adresse du Load Balancer apparaît dans le statut de l'Ingress
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { cpu: 500m, memory: 256Mi }

@@ -1,0 +1,107 @@
+{{- if .Values.observabilite.actif }}
+{{- $ctx := dict "nom" "grafana" "racine" $ }}
+# Grafana provisionné « as code » : source de données et tableaux de bord viennent du chart
+# (files/dashboards/*.json, les mêmes fichiers que pour Docker Compose).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+data:
+  sources.yml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: true
+  tableaux.yml: |
+    apiVersion: 1
+    providers:
+      - name: ticketflow
+        folder: TicketFlow
+        type: file
+        options: { path: /var/lib/grafana/dashboards }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+data:
+  {{- range $chemin, $_ := .Files.Glob "files/dashboards/*.json" }}
+  {{ base $chemin }}: |-
+    {{- $.Files.Get $chemin | nindent 4 }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  selector:
+    {{- include "ticketflow.selecteur" $ctx | nindent 4 }}
+  ports:
+    - { name: web, port: 3000 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ticketflow.selecteur" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ticketflow.etiquettes" $ctx | nindent 8 }}
+      annotations:
+        checksum/tableaux: {{ .Files.Glob "files/dashboards/*.json" | toString | sha256sum | trunc 16 }}
+    spec:
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 472, fsGroup: 472, fsGroupChangePolicy: OnRootMismatch, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: grafana
+          image: {{ .Values.observabilite.grafana.image }}
+          env:
+            - { name: GF_SECURITY_ADMIN_USER, value: admin }
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "ticketflow.secret" . }}, key: grafana } }
+            - { name: GF_AUTH_ANONYMOUS_ENABLED, value: "true" }
+            - { name: GF_AUTH_ANONYMOUS_ORG_ROLE, value: Viewer }
+            - { name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH, value: /var/lib/grafana/dashboards/ticketflow.json }
+            - { name: GF_ANALYTICS_REPORTING_ENABLED, value: "false" }
+            - { name: GF_ANALYTICS_CHECK_FOR_UPDATES, value: "false" }
+          ports:
+            - { name: web, containerPort: 3000 }
+          readinessProbe:
+            httpGet: { path: /api/health, port: web }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            {{- include "ticketflow.securiteConteneur" . | nindent 12 }}
+          volumeMounts:
+            - { name: provisioning, mountPath: /etc/grafana/provisioning/datasources/sources.yml, subPath: sources.yml }
+            - { name: provisioning, mountPath: /etc/grafana/provisioning/dashboards/tableaux.yml, subPath: tableaux.yml }
+            - { name: tableaux, mountPath: /var/lib/grafana/dashboards }
+            - { name: donnees, mountPath: /var/lib/grafana }
+      volumes:
+        - name: provisioning
+          configMap: { name: grafana-provisioning }
+        - name: tableaux
+          configMap: { name: grafana-dashboards }
+        - name: donnees
+          emptyDir: {}
+{{- end }}

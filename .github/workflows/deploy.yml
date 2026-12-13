@@ -1,0 +1,87 @@
+# Déploiement continu sur AWS (EKS), sans aucune clé d'accès stockée dans GitHub :
+# le jeton OIDC du workflow est échangé contre le rôle IAM créé par Terraform (github.tf),
+# qui n'accepte que ce dépôt et l'environnement GitHub « aws ».
+#
+# Prérequis (une fois) : `make aws-up` a créé l'infrastructure et installé la release ;
+# variables du dépôt (Settings → Secrets and variables → Actions → Variables) :
+#   AWS_ROLE_ARN = sortie Terraform role_github     AWS_REGION = eu-west-3
+#   DEPLOIEMENT_CONTINU = true   pour déployer à chaque push sur main (sinon : lancement manuel)
+# L'infrastructure n'existant que pendant les démonstrations, le déploiement automatique est
+# désactivé par défaut.
+name: Déploiement AWS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write   # demander le jeton OIDC à GitHub
+
+concurrency:
+  group: deploiement-aws
+  cancel-in-progress: false   # ne jamais interrompre un `helm upgrade` en cours
+
+jobs:
+  deployer:
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOIEMENT_CONTINU == 'true'
+    runs-on: ubuntu-24.04
+    environment: aws
+    timeout-minutes: 30
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-3' }}
+      CLUSTER: ticketflow
+      NAMESPACE: ticketflow
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Identifiants AWS temporaires (OIDC)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Connexion à ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Construction et envoi des images (tag = SHA du commit)
+        run: bash scripts/pousser-images.sh "${{ steps.ecr.outputs.registry }}/" "$TAG"
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.16.3
+
+      - name: Accès au cluster
+        run: aws eks update-kubeconfig --region "$AWS_REGION" --name "$CLUSTER"
+
+      - name: Configuration de l'infrastructure (écrite par scripts/aws-up.sh)
+        run: |
+          lire() { kubectl -n "$NAMESPACE" get configmap ticketflow-infra -o jsonpath="{.data.$1}"; }
+          {
+            echo "RDS_HOTE=$(lire rds_hote)"
+            echo "BUCKET=$(lire bucket)"
+            echo "URL_PUBLIQUE=$(lire url)"
+          } >> "$GITHUB_ENV"
+
+      # Mise à jour progressive ; en cas d'échec (pods jamais prêts), Helm revient à la version
+      # précédente (--atomic). Les secrets (dont le mot de passe RDS) sont conservés par le chart.
+      - name: helm upgrade
+        run: |
+          helm upgrade ticketflow deploy/helm/ticketflow -n "$NAMESPACE" \
+            -f deploy/helm/ticketflow/values-aws.yaml \
+            --set image.registre="${{ steps.ecr.outputs.registry }}/" --set image.tag="$TAG" \
+            --set postgres.hote="$RDS_HOTE" \
+            --set applications.notification.env.S3_BUCKET="$BUCKET" \
+            --set applications.notification.env.AWS_REGION="$AWS_REGION" \
+            --atomic --wait --timeout 10m
+
+      - name: Vérification de fumée
+        run: |
+          for _ in $(seq 1 30); do
+            curl -sf "$URL_PUBLIQUE/api/evenements" > /dev/null && { echo "✔ $URL_PUBLIQUE répond"; exit 0; }
+            sleep 5
+          done
+          echo "✘ $URL_PUBLIQUE ne répond pas"; exit 1

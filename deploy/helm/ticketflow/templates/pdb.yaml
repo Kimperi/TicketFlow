@@ -1,0 +1,19 @@
+{{- /* PodDisruptionBudget : lors d'une maintenance (drain d'un nœud, mise à jour du cluster),
+       Kubernetes n'évince pas plus de pods que le budget ne le permet. */ -}}
+{{- range $nom, $brut := .Values.applications }}
+{{- $app := mergeOverwrite (deepCopy $.Values.defautsApplication) $brut }}
+{{- if and (ne (toString $app.actif) "false") $app.pdb }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $nom }}
+  labels:
+    {{- include "ticketflow.etiquettes" (dict "nom" $nom "racine" $) | nindent 4 }}
+spec:
+  {{- toYaml $app.pdb | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "ticketflow.selecteur" (dict "nom" $nom "racine" $) | nindent 6 }}
+{{- end }}
+{{- end }}

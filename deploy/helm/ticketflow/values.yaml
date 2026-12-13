@@ -1,0 +1,207 @@
+# Valeurs par défaut du chart TicketFlow.
+# Surcharges : values-local.yaml (k3d) et values-aws.yaml (EKS).
+
+# --------------------------------------------------------------------------- images
+image:
+  registre: ""                # ex. « 123456789012.dkr.ecr.eu-west-3.amazonaws.com/ » (avec le / final)
+  prefixe: ticketflow/
+  tag: dev                    # en CI : le SHA du commit (jamais « latest »)
+  pullPolicy: IfNotPresent
+
+# --------------------------------------------------------------------------- secrets
+# Aucun secret dans le dépôt : laissés vides, ils sont GÉNÉRÉS à l'installation puis
+# conservés d'une mise à jour à l'autre (lookup). En production, on peut aussi fournir
+# un Secret créé hors du chart (secrets.existant), avec les mêmes clés.
+# Les mots de passe doivent rester alphanumériques (ils entrent dans des URL).
+secrets:
+  existant: ""
+  jwt: ""
+  postgresAdmin: ""
+  rabbitmq: ""
+  grafana: ""
+
+# --------------------------------------------------------------------------- PostgreSQL
+# Une base (et un utilisateur) PAR service. Le Job « init-bases » les crée de façon
+# idempotente, aussi bien dans le PostgreSQL du cluster que dans une base managée (RDS).
+postgres:
+  interne: true               # false : base managée, renseigner « hote »
+  hote: postgres
+  port: 5432
+  administrateur: postgres
+  parametres: ""              # ex. « ?sslmode=require » pour RDS
+  bases: [auth, catalogue, inventaire, reservation, paiement, notification]
+  image: postgres:16.6-alpine
+  stockage: 2Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
+# --------------------------------------------------------------------------- infrastructure
+redis:
+  image: redis:7.4.12-alpine
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+rabbitmq:
+  image: rabbitmq:4.0.9-management-alpine
+  utilisateur: ticketflow
+  stockage: 1Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "1", memory: 768Mi }
+
+kafka:
+  image: apache/kafka:3.9.0
+  partitions: 3
+  stockage: 2Gi
+  heap: "-Xms384m -Xmx384m"
+  resources:
+    requests: { cpu: 100m, memory: 640Mi }
+    limits: { cpu: "1", memory: 1Gi }
+
+# Cluster etcd de 3 membres (Raft) : tolère la perte d'un membre.
+etcd:
+  image: quay.io/coreos/etcd:v3.5.17
+  membres: 3
+  stockage: 1Gi
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+mailpit:
+  actif: true                 # faux serveur SMTP (démo) : les billets envoyés y sont lisibles
+  image: axllent/mailpit:v1.21
+
+stockage:
+  classe: ""                  # "" = StorageClass par défaut du cluster (local-path sur k3d, gp3 sur EKS)
+
+# --------------------------------------------------------------------------- exposition
+ingress:
+  actif: true
+  classe: traefik             # contrôleur d'ingress (Traefik est fourni avec k3s)
+  hote: ""                    # "" = toutes les adresses
+  annotations: {}
+
+# --------------------------------------------------------------------------- observabilité
+observabilite:
+  actif: true
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    retention: 2d
+  grafana:
+    image: grafana/grafana:11.4.0
+
+# --------------------------------------------------------------------------- applications
+# Configuration commune à tous les services (ConfigMap « ticketflow-config »).
+config:
+  LOG_LEVEL: INFO
+  DUREE_BLOCAGE_S: "600"
+  KAFKA_BOOTSTRAP: kafka:9092
+  INVENTAIRE_GRPC: dns:///inventaire:50051   # Service headless : le client gRPC répartit en round robin
+  ETCD_ENDPOINTS: http://etcd-0.etcd:2379,http://etcd-1.etcd:2379,http://etcd-2.etcd:2379
+  AUTH_URL: http://auth:8000
+  CATALOGUE_URL: http://catalogue:8000
+  RESERVATION_URL: http://reservation:8000
+  NOTIFICATION_URL: http://notification:8000
+  ANALYTICS_URL: http://analytics:8000
+
+# Valeurs communes aux services Python (fusionnées avec chaque entrée de « applications »).
+defautsApplication:
+  repliques: 1
+  port: 8000
+  python: true                # image Python maison : utilisateur 10001, système de fichiers en lecture seule
+  sondes: true                # /health (liveness) et /ready (readiness)
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+# Par service :
+#   base       : base PostgreSQL (DATABASE_URL injectée avec le mot de passe du Secret)
+#   rabbitmq   : injecte RABBITMQ_URL ; jwt : injecte JWT_SECRET
+#   hpa        : autoscaling horizontal sur le CPU (cours V.1) ; pdb : PodDisruptionBudget
+applications:
+  gateway:
+    repliques: 2
+    jwt: true
+    env:
+      REDIS_URL: redis://redis:6379/1
+      RL_CAPACITE: "20"
+      RL_DEBIT: "10"
+      DISJONCTEUR_SEUIL: "5"
+      DISJONCTEUR_DELAI_S: "15"
+    resources:
+      requests: { cpu: 150m, memory: 128Mi }
+      limits: { cpu: "1", memory: 256Mi }
+    hpa: { actif: true, min: 2, max: 6, cpu: 60 }
+    pdb: { minAvailable: 1 }
+
+  auth:
+    base: auth
+    jwt: true
+    env:
+      ADMIN_EMAILS: admin@ticketflow.ma
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: "1", memory: 256Mi }
+
+  catalogue:
+    base: catalogue
+    rabbitmq: true
+    env:
+      REDIS_URL: redis://redis:6379/0
+
+  inventaire:
+    repliques: 2
+    base: inventaire
+    rabbitmq: true
+    portGrpc: 50051
+    headless: true            # DNS → IP de chaque pod : indispensable au round robin gRPC
+    pdb: { minAvailable: 1 }
+
+  reservation:
+    repliques: 2
+    base: reservation
+    rabbitmq: true
+    env:
+      INVENTAIRE_DEADLINE_S: "1.5"
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: "1", memory: 256Mi }
+    hpa: { actif: true, min: 2, max: 6, cpu: 60 }
+    pdb: { minAvailable: 1 }
+
+  paiement:
+    repliques: 2              # work queue : les réplicas se partagent la file
+    base: paiement
+    rabbitmq: true
+    env:
+      TAUX_ECHEC: "0.2"
+
+  notification:
+    base: notification
+    rabbitmq: true
+    jwt: true                 # clé HMAC des QR codes
+    compteService: notification   # sur AWS : associé à un rôle IAM (EKS Pod Identity) pour S3
+    env:
+      STOCKAGE: local
+      DOSSIER_BILLETS: /data/billets
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+    volumeBillets: 1Gi        # utilisé seulement si STOCKAGE=local
+
+  pont-kafka:
+    rabbitmq: true
+
+  analytics:
+    env:
+      REDIS_URL: redis://redis:6379/2
+
+  frontend:
+    port: 8080                # nginx sans root (image nginx-unprivileged)
+    python: false
+    sondes: false
+    sondeHttp: /
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+      limits: { cpu: 200m, memory: 64Mi }

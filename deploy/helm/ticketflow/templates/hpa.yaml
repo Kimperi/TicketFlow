@@ -1,0 +1,30 @@
+{{- /* Autoscaling horizontal (cours V.1) : Kubernetes ajoute des réplicas quand le CPU moyen
+       dépasse la cible, en se basant sur les « requests » déclarées. */ -}}
+{{- range $nom, $brut := .Values.applications }}
+{{- $app := mergeOverwrite (deepCopy $.Values.defautsApplication) $brut }}
+{{- if and (ne (toString $app.actif) "false") (dig "hpa" "actif" false $app) }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $nom }}
+  labels:
+    {{- include "ticketflow.etiquettes" (dict "nom" $nom "racine" $) | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $nom }} }
+  minReplicas: {{ $app.hpa.min }}
+  maxReplicas: {{ $app.hpa.max }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ $app.hpa.cpu }} }
+  behavior:
+    scaleUp:      # réagir vite à une ouverture de billetterie
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Pods, value: 2, periodSeconds: 15 }]
+    scaleDown:    # redescendre prudemment (éviter le « yoyo »)
+      stabilizationWindowSeconds: 120
+      policies: [{ type: Pods, value: 1, periodSeconds: 60 }]
+{{- end }}
+{{- end }}

@@ -1,0 +1,190 @@
+{{- /*
+  Un Deployment + un Service par microservice, générés depuis .Values.applications.
+  Chaque entrée est fusionnée avec .Values.defautsApplication.
+*/ -}}
+{{- range $nom, $brut := .Values.applications }}
+{{- $app := mergeOverwrite (deepCopy $.Values.defautsApplication) $brut }}
+{{- if ne (toString $app.actif) "false" }}
+{{- $ctx := dict "nom" $nom "racine" $ }}
+{{- $stockageLocal := and $app.volumeBillets (eq (dig "env" "STOCKAGE" "local" $app) "local") }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $nom }}
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  {{- if not (dig "hpa" "actif" false $app) }}
+  replicas: {{ $app.repliques }}   # avec un HPA, c'est lui qui fixe le nombre de réplicas
+  {{- end }}
+  revisionHistoryLimit: 3
+  # Mise à jour progressive SANS perte de capacité : un pod neuf doit être prêt (readiness)
+  # avant qu'un ancien soit arrêté (cours V.1).
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels:
+      {{- include "ticketflow.selecteur" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ticketflow.etiquettes" $ctx | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: {{ $app.python | quote }}
+        prometheus.io/port: {{ $app.port | quote }}
+        # Un changement de configuration déclenche un redéploiement progressif.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum | trunc 16 }}
+    spec:
+      enableServiceLinks: false   # pas de variables KAFKA_PORT=tcp://… injectées par Kubernetes
+      {{- with $app.compteService }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true          # toutes les images TicketFlow tournent sans root
+        seccompProfile: { type: RuntimeDefault }
+        {{- if $app.python }}
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch   # pas de chown récursif à chaque montage
+        {{- end }}
+      # Répartir les réplicas sur des nœuds différents : une panne de nœud n'emporte pas tout.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "ticketflow.selecteur" $ctx | nindent 14 }}
+      containers:
+        - name: {{ $nom }}
+          image: {{ include "ticketflow.image" $ctx }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: {{ $app.port }} }
+            {{- with $app.portGrpc }}
+            - { name: grpc, containerPort: {{ . }} }
+            {{- end }}
+          {{- if $app.python }}
+          envFrom:
+            - configMapRef: { name: ticketflow-config }
+          env:
+            {{- if $app.base }}
+            - name: DB_MOT_DE_PASSE
+              valueFrom: { secretKeyRef: { name: {{ include "ticketflow.secret" $ }}, key: {{ printf "base-%s" $app.base }} } }
+            - name: DATABASE_URL
+              value: {{ printf "postgresql://%s:$(DB_MOT_DE_PASSE)@%s:%v/%s%s" $app.base $.Values.postgres.hote $.Values.postgres.port $app.base $.Values.postgres.parametres | quote }}
+            {{- end }}
+            {{- if $app.rabbitmq }}
+            - name: RABBITMQ_MOT_DE_PASSE
+              valueFrom: { secretKeyRef: { name: {{ include "ticketflow.secret" $ }}, key: rabbitmq } }
+            - name: RABBITMQ_URL
+              value: {{ printf "amqp://%s:$(RABBITMQ_MOT_DE_PASSE)@rabbitmq:5672/" $.Values.rabbitmq.utilisateur | quote }}
+            {{- end }}
+            {{- if $app.jwt }}
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: {{ include "ticketflow.secret" $ }}, key: jwt } }
+            {{- end }}
+            {{- range $cle, $valeur := $app.env }}
+            - name: {{ $cle }}
+              value: {{ $valeur | quote }}
+            {{- end }}
+          {{- end }}
+          {{- if $app.sondes }}
+          # startup : laisse le temps de joindre la base au démarrage ; liveness : redémarre un
+          # processus bloqué ; readiness : retire le pod du Service si une dépendance manque.
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          {{- else if $app.sondeHttp }}
+          livenessProbe:
+            httpGet: { path: {{ $app.sondeHttp }}, port: http }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: {{ $app.sondeHttp }}, port: http }
+            periodSeconds: 5
+          {{- end }}
+          lifecycle:
+            # Laisse aux Endpoints le temps d'oublier le pod avant SIGTERM : aucune requête perdue.
+            preStop:
+              exec: { command: ["sleep", "5"] }
+          resources:
+            {{- toYaml $app.resources | nindent 12 }}
+          securityContext:
+            {{- include "ticketflow.securiteConteneur" $ | nindent 12 }}
+            {{- if $app.python }}
+            readOnlyRootFilesystem: true
+            {{- end }}
+          {{- if $app.python }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- if $stockageLocal }}
+            - { name: billets, mountPath: /data/billets }
+            {{- end }}
+          {{- end }}
+      {{- if $app.python }}
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+        {{- if $stockageLocal }}
+        - name: billets
+          persistentVolumeClaim: { claimName: {{ $nom }}-billets }
+        {{- end }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $nom }}
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  {{- if $app.headless }}
+  clusterIP: None
+  {{- end }}
+  selector:
+    {{- include "ticketflow.selecteur" $ctx | nindent 4 }}
+  ports:
+    - { name: http, port: {{ $app.port }}, targetPort: http }
+    {{- with $app.portGrpc }}
+    - { name: grpc, port: {{ . }}, targetPort: grpc }
+    {{- end }}
+{{- if $stockageLocal }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $nom }}-billets
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- include "ticketflow.classeStockage" $ | nindent 2 }}
+  resources:
+    requests: { storage: {{ $app.volumeBillets }} }
+{{- end }}
+{{- with $app.compteService }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ . }}
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- end }}

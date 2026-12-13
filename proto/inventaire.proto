@@ -1,0 +1,57 @@
+// Contrat gRPC du service Inventaire (cours III.2 : IDL partagée, stubs générés).
+// Le service Inventaire est la source de vérité sur l'état des places (choix CP).
+syntax = "proto3";
+
+package ticketflow.inventaire.v1;
+
+service Inventaire {
+  // Bloque une place LIBRE pour une réservation, pendant une durée limitée.
+  // Erreurs : FAILED_PRECONDITION (place déjà prise), NOT_FOUND, UNAVAILABLE.
+  rpc BloquerPlace (DemandeBlocage) returns (ResultatBlocage);
+  // Passe une place BLOQUEE (par cette réservation) à VENDUE. Idempotent.
+  rpc VendrePlace (OperationPlace) returns (Ack);
+  // Remet une place BLOQUEE (par cette réservation) à LIBRE. Idempotent.
+  rpc LibererPlace (OperationPlace) returns (Ack);
+  // Plan des places d'un événement.
+  rpc EtatPlaces (EvenementId) returns (PlanPlaces);
+}
+
+message DemandeBlocage {
+  string evenement_id = 1;
+  int32 numero_place = 2;
+  string reservation_id = 3;
+  int32 duree_secondes = 4;
+}
+
+message ResultatBlocage {
+  string place_id = 1;
+  int32 numero_place = 2;
+  int64 prix_centimes = 3;
+  string expire_a = 4;        // ISO 8601
+  int64 jeton_cloture = 5;    // révision etcd utilisée comme jeton croissant
+}
+
+message OperationPlace {
+  string evenement_id = 1;
+  int32 numero_place = 2;
+  string reservation_id = 3;
+}
+
+message Ack {
+  bool ok = 1;
+  string statut = 2;
+}
+
+message EvenementId {
+  string evenement_id = 1;
+}
+
+message Place {
+  int32 numero = 1;
+  string statut = 2;          // LIBRE | BLOQUEE | VENDUE
+}
+
+message PlanPlaces {
+  string evenement_id = 1;
+  repeated Place places = 2;
+}

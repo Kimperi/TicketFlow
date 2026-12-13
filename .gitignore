@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+.env
+node_modules/
+frontend/dist/
+*.egg-info/
+build/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform.lock.hcl.bak
+kubeconfig*
+billets/
+# Terraform : valeurs propres à chaque compte (l'exemple, lui, est versionné)
+*.tfvars
+!*.tfvars.example
+# Verrou de providers généré depuis un miroir local (empreintes d'une seule plateforme)
+.terraform.lock.hcl

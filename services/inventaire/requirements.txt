@@ -1,0 +1,1 @@
+# Toutes les dépendances viennent de libs/commun (grpcio, asyncpg, httpx, aio-pika…).

@@ -1,0 +1,9 @@
+apiVersion: v2
+name: ticketflow
+description: >-
+  TicketFlow — plateforme de billetterie distribuée (microservices, gRPC, RabbitMQ, Kafka, etcd).
+  Un seul chart pour le cluster local (k3d, values-local.yaml) et pour AWS EKS (values-aws.yaml).
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords: [billetterie, microservices, grpc, rabbitmq, kafka, etcd, raft]

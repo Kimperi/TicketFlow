@@ -1,0 +1,4 @@
+# Fins de ligne LF pour tous les fichiers texte, même clonés sous Windows (core.autocrlf=true) :
+# un script shell ou un fichier monté dans un conteneur Linux casse avec des CRLF.
+* text=auto eol=lf
+*.png binary

@@ -1,0 +1,27 @@
+{{- if .Values.ingress.actif }}
+# Point d'entrée HTTP unique : /api → gateway (JWT, rate limiting, disjoncteur), / → interface web.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ticketflow
+  labels:
+    {{- include "ticketflow.etiquettes" (dict "nom" "ingress" "racine" $) | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.classe }}
+  rules:
+    - {{- with .Values.ingress.hote }}
+      host: {{ . }}
+      {{- end }}
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend: { service: { name: gateway, port: { name: http } } }
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: frontend, port: { name: http } } }
+{{- end }}

@@ -1,0 +1,65 @@
+{{- /*
+  Crée une base et un utilisateur PAR service (idempotent). Fonctionne avec le PostgreSQL du
+  cluster comme avec RDS (l'administrateur RDS n'est pas superutilisateur : d'où le GRANT).
+  Le nom contient la révision : un Job est immuable, chaque `helm upgrade` en crée un neuf.
+*/ -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: init-bases-{{ .Release.Revision }}
+  labels:
+    {{- include "ticketflow.etiquettes" (dict "nom" "init-bases" "racine" $) | nindent 4 }}
+spec:
+  backoffLimit: 20
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "ticketflow.selecteur" (dict "nom" "init-bases" "racine" $) | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 70, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: init-bases
+          image: {{ .Values.postgres.image }}
+          env:
+            - { name: PGHOST, value: {{ .Values.postgres.hote | quote }} }
+            - { name: PGPORT, value: {{ .Values.postgres.port | quote }} }
+            - { name: PGUSER, value: {{ .Values.postgres.administrateur | quote }} }
+            - { name: PGDATABASE, value: postgres }
+            {{- if contains "sslmode=require" .Values.postgres.parametres }}
+            - { name: PGSSLMODE, value: require }
+            {{- end }}
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: {{ include "ticketflow.secret" . }}, key: postgres-admin } }
+            {{- range .Values.postgres.bases }}
+            - name: MDP_{{ . | upper }}
+              valueFrom: { secretKeyRef: { name: {{ include "ticketflow.secret" $ }}, key: base-{{ . }} } }
+            {{- end }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until pg_isready -q; do echo "attente de PostgreSQL…"; sleep 2; done
+              for base in {{ join " " .Values.postgres.bases }}; do
+                mdp=$(printenv "MDP_$(echo "$base" | tr a-z A-Z)")
+                psql -v ON_ERROR_STOP=1 -q <<SQL
+              DO \$\$ BEGIN
+                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$base') THEN
+                  CREATE ROLE $base LOGIN PASSWORD '$mdp';
+                ELSE
+                  ALTER ROLE $base WITH LOGIN PASSWORD '$mdp';
+                END IF;
+              END \$\$;
+              GRANT $base TO CURRENT_USER;
+              SQL
+                if [ -z "$(psql -tAc "SELECT 1 FROM pg_database WHERE datname = '$base'")" ]; then
+                  psql -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE $base OWNER $base"
+                fi
+                echo "base $base prête"
+              done
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+          securityContext:
+            {{- include "ticketflow.securiteConteneur" . | nindent 12 }}

@@ -1,0 +1,10 @@
+line-length = 120
+target-version = "py312"
+exclude = ["libs/commun/commun/rpc"]
+
+[lint]
+select = ["E", "F", "W", "B", "I"]
+ignore = ["B008"]  # FastAPI : Header()/Depends() dans les signatures
+
+[lint.isort]
+known-first-party = ["commun", "app"]

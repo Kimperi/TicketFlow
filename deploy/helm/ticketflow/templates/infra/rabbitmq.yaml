@@ -1,0 +1,71 @@
+{{- $ctx := dict "nom" "rabbitmq" "racine" $ }}
+# RabbitMQ : StatefulSet pour un nom d'hôte STABLE (rabbitmq-0). RabbitMQ range ses données
+# sous rabbit@<hôte> : un nom changeant à chaque redémarrage ferait « perdre » les files.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "ticketflow.selecteur" $ctx | nindent 4 }}
+  ports:
+    - { name: amqp, port: 5672 }
+    - { name: gestion, port: 15672 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  serviceName: rabbitmq
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ticketflow.selecteur" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ticketflow.etiquettes" $ctx | nindent 8 }}
+    spec:
+      enableServiceLinks: false
+      securityContext: { fsGroup: 101, fsGroupChangePolicy: OnRootMismatch, runAsUser: 100, runAsGroup: 101, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: rabbitmq
+          image: {{ .Values.rabbitmq.image }}
+          # Erlang refuse un cookie lisible par le groupe. Un volume monté avec fsGroup peut l'avoir
+          # rendu accessible au groupe (redémarrage de nœud) : on le remet en 600 avant de démarrer.
+          command: ["sh", "-c", "chmod 600 /var/lib/rabbitmq/.erlang.cookie 2>/dev/null; exec docker-entrypoint.sh rabbitmq-server"]
+          env:
+            - { name: RABBITMQ_DEFAULT_USER, value: {{ .Values.rabbitmq.utilisateur | quote }} }
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom: { secretKeyRef: { name: {{ include "ticketflow.secret" . }}, key: rabbitmq } }
+            - { name: RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS, value: "+sbwt none +sbwtdcpu none +sbwtdio none" }
+          ports:
+            - { name: amqp, containerPort: 5672 }
+            - { name: gestion, containerPort: 15672 }
+          readinessProbe:
+            exec: { command: ["rabbitmq-diagnostics", "-q", "check_port_connectivity"] }
+            periodSeconds: 10
+            timeoutSeconds: 10
+          livenessProbe:
+            exec: { command: ["rabbitmq-diagnostics", "-q", "status"] }
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 15
+          resources:
+            {{- toYaml .Values.rabbitmq.resources | nindent 12 }}
+          securityContext:
+            {{- include "ticketflow.securiteConteneur" . | nindent 12 }}
+          volumeMounts:
+            - { name: donnees, mountPath: /var/lib/rabbitmq }
+  volumeClaimTemplates:
+    - metadata: { name: donnees }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- include "ticketflow.classeStockage" . | nindent 8 }}
+        resources: { requests: { storage: {{ .Values.rabbitmq.stockage }} } }

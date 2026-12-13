@@ -1,0 +1,17 @@
+# Cluster local k3d (make k8s-up). Les images sont construites localement puis importées
+# dans les nœuds : elles ne sont jamais téléchargées depuis un registre.
+image:
+  tag: dev                    # remplacé par scripts/k8s-up.sh (tag dérivé du contenu des images)
+  pullPolicy: Never
+
+ingress:
+  classe: traefik
+
+postgres:
+  interne: true
+
+# Machine de développement : on réduit les réservations de ressources.
+defautsApplication:
+  resources:
+    requests: { cpu: 25m, memory: 96Mi }
+    limits: { cpu: 500m, memory: 256Mi }

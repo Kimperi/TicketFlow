@@ -1,0 +1,329 @@
+# TicketFlow – environnement de développement local (cours V.1 : Docker Compose = une machine).
+# Lancement : make up   (équivaut à docker compose -f deploy/compose/docker-compose.yml up -d --build)
+name: ticketflow
+
+x-service-python: &service-python
+  restart: unless-stopped
+  networks: [ticketflow]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=2)"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+    start_period: 10s
+
+x-env-commun: &env-commun
+  LOG_LEVEL: INFO
+  RABBITMQ_URL: amqp://ticketflow:ticketflow@rabbitmq:5672/
+  JWT_SECRET: ${JWT_SECRET:-dev-secret-a-changer-en-production}
+  DUREE_BLOCAGE_S: ${DUREE_BLOCAGE_S:-600}
+
+x-depend-infra: &depend-infra
+  postgres: { condition: service_healthy }
+  rabbitmq: { condition: service_healthy }
+
+services:
+  # ---------------------------------------------------------------- infrastructure
+  postgres:
+    image: postgres:16.6-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    command: ["postgres", "-c", "max_connections=400"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports: ["5432:5432"]
+    networks: [ticketflow]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 3s
+      retries: 30
+
+  redis:
+    image: redis:7.4.12-alpine
+    ports: ["6379:6379"]
+    networks: [ticketflow]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4.0.9-management-alpine
+    # Nom d'hôte FIXE : RabbitMQ range ses données sous rabbit@<hôte>. Sans lui, recréer le
+    # conteneur crée un nœud vierge et les files durables sont « perdues ».
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ticketflow
+      RABBITMQ_DEFAULT_PASS: ticketflow
+      # Pas d'attente active des ordonnanceurs Erlang : moins de CPU gaspillé sur une machine partagée.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+sbwt none +sbwtdcpu none +sbwtdio none"
+    volumes: [rabbitdata:/var/lib/rabbitmq]
+    ports: ["5672:5672", "15672:15672"]   # 15672 = console d'administration
+    networks: [ticketflow]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 30
+
+  # Cluster etcd de 3 nœuds : consensus Raft, tolère 1 panne (cours V.2).
+  etcd1: &etcd
+    image: quay.io/coreos/etcd:v3.5.17
+    command:
+      - /usr/local/bin/etcd
+      - --name=etcd1
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd1:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd1:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=ticketflow
+    volumes: [etcd1:/etcd-data]
+    ports: ["2379:2379"]
+    networks: [ticketflow]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/etcdctl", "--endpoints=http://localhost:2379", "endpoint", "health"]
+      interval: 5s
+      retries: 30
+  etcd2:
+    <<: *etcd
+    command:
+      - /usr/local/bin/etcd
+      - --name=etcd2
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd2:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd2:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=ticketflow
+    volumes: [etcd2:/etcd-data]
+    ports: []
+  etcd3:
+    <<: *etcd
+    command:
+      - /usr/local/bin/etcd
+      - --name=etcd3
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd3:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd3:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=ticketflow
+    volumes: [etcd3:/etcd-data]
+    ports: []
+
+  # Kafka 1 broker en mode KRaft (sans ZooKeeper, cours VI.1).
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNE://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNE://localhost:9094
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNE:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_RETENTION_HOURS: 168
+    volumes: [kafkadata:/var/lib/kafka/data]
+    ports: ["9094:9094"]
+    networks: [ticketflow]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+
+  mailpit:   # faux serveur SMTP + interface web pour lire les emails : http://localhost:8025
+    image: axllent/mailpit:v1.21
+    ports: ["8025:8025"]
+    networks: [ticketflow]
+
+  # Proxy de chaos (cours V.3) entre reservation et inventaire : permet d'injecter de la
+  # latence ou des coupures sans toucher au code (voir scripts/chaos/).
+  toxiproxy:
+    image: shopify/toxiproxy:2.1.4
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes: [./toxiproxy.json:/config/toxiproxy.json:ro]
+    ports: ["8474:8474"]
+    networks: [ticketflow]
+
+  # ---------------------------------------------------------------- microservices
+  auth:
+    <<: *service-python
+    build: { context: ../.., dockerfile: services/auth/Dockerfile }
+    image: ticketflow/auth:dev
+    environment:
+      <<: *env-commun
+      DATABASE_URL: postgresql://auth:auth@postgres:5432/auth
+      ADMIN_EMAILS: admin@ticketflow.ma
+    depends_on: { postgres: { condition: service_healthy } }
+
+  catalogue:
+    <<: *service-python
+    build: { context: ../.., dockerfile: services/catalogue/Dockerfile }
+    image: ticketflow/catalogue:dev
+    environment:
+      <<: *env-commun
+      DATABASE_URL: postgresql://catalogue:catalogue@postgres:5432/catalogue
+      REDIS_URL: redis://redis:6379/0
+      INVENTAIRE_GRPC: dns:///inventaire:50051
+    depends_on:
+      <<: *depend-infra
+      redis: { condition: service_healthy }
+
+  inventaire:
+    <<: *service-python
+    build: { context: ../.., dockerfile: services/inventaire/Dockerfile }
+    image: ticketflow/inventaire:dev
+    deploy: { replicas: 2 }   # 2 réplicas : le client gRPC répartit en round robin
+    environment:
+      <<: *env-commun
+      DATABASE_URL: postgresql://inventaire:inventaire@postgres:5432/inventaire
+      ETCD_ENDPOINTS: http://etcd1:2379,http://etcd2:2379,http://etcd3:2379
+    depends_on:
+      <<: *depend-infra
+      etcd1: { condition: service_healthy }
+      etcd2: { condition: service_healthy }
+      etcd3: { condition: service_healthy }
+
+  reservation:
+    <<: *service-python
+    build: { context: ../.., dockerfile: services/reservation/Dockerfile }
+    image: ticketflow/reservation:dev
+    deploy: { replicas: 2 }
+    environment:
+      <<: *env-commun
+      DATABASE_URL: postgresql://reservation:reservation@postgres:5432/reservation
+      # Par défaut : répartition round-robin sur les réplicas d'inventaire. `make chaos-latence`
+      # fait passer temporairement les appels par toxiproxy (RESERVATION_VIA=toxiproxy:50052).
+      INVENTAIRE_GRPC: ${RESERVATION_VIA:-dns:///inventaire:50051}
+      INVENTAIRE_DEADLINE_S: ${INVENTAIRE_DEADLINE_S:-1.5}
+    depends_on:
+      <<: *depend-infra
+      inventaire: { condition: service_healthy }
+      toxiproxy: { condition: service_started }
+
+  paiement:
+    <<: *service-python
+    build: { context: ../.., dockerfile: services/paiement/Dockerfile }
+    image: ticketflow/paiement:dev
+    deploy: { replicas: 2 }   # work queue : les réplicas se partagent la file
+    environment:
+      <<: *env-commun
+      DATABASE_URL: postgresql://paiement:paiement@postgres:5432/paiement
+      TAUX_ECHEC: ${TAUX_ECHEC:-0.2}
+    depends_on: *depend-infra
+
+  notification:
+    <<: *service-python
+    build: { context: ../.., dockerfile: services/notification/Dockerfile }
+    image: ticketflow/notification:dev
+    environment:
+      <<: *env-commun
+      DATABASE_URL: postgresql://notification:notification@postgres:5432/notification
+      STOCKAGE: local
+      DOSSIER_BILLETS: /data/billets
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+    volumes: [billets:/data/billets]
+    depends_on: *depend-infra
+
+  pont-kafka:
+    <<: *service-python
+    build: { context: ../.., dockerfile: services/pont-kafka/Dockerfile }
+    image: ticketflow/pont-kafka:dev
+    environment:
+      <<: *env-commun
+      KAFKA_BOOTSTRAP: kafka:9092
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+
+  analytics:
+    <<: *service-python
+    build: { context: ../.., dockerfile: services/analytics/Dockerfile }
+    image: ticketflow/analytics:dev
+    environment:
+      <<: *env-commun
+      KAFKA_BOOTSTRAP: kafka:9092
+      REDIS_URL: redis://redis:6379/2
+    depends_on:
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  gateway:
+    <<: *service-python
+    build: { context: ../.., dockerfile: services/gateway/Dockerfile }
+    image: ticketflow/gateway:dev
+    environment:
+      <<: *env-commun
+      REDIS_URL: redis://redis:6379/1
+      AUTH_URL: http://auth:8000
+      CATALOGUE_URL: http://catalogue:8000
+      RESERVATION_URL: http://reservation:8000
+      NOTIFICATION_URL: http://notification:8000
+      ANALYTICS_URL: http://analytics:8000
+      RL_CAPACITE: ${RL_CAPACITE:-20}
+      RL_DEBIT: ${RL_DEBIT:-10}
+      DISJONCTEUR_SEUIL: ${DISJONCTEUR_SEUIL:-5}
+      DISJONCTEUR_DELAI_S: ${DISJONCTEUR_DELAI_S:-15}
+    ports: ["8080:8000"]
+    depends_on:
+      redis: { condition: service_healthy }
+      auth: { condition: service_healthy }
+      catalogue: { condition: service_healthy }
+
+  frontend:
+    build: { context: ../../frontend }
+    image: ticketflow/frontend:dev
+    restart: unless-stopped
+    ports: ["3000:8080"]
+    networks: [ticketflow]
+    depends_on: [gateway]
+
+  # ---------------------------------------------------------------- observabilité
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    volumes: [../observabilite/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+    ports: ["9090:9090"]
+    networks: [ticketflow]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ticketflow.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ../observabilite/grafana/provisioning:/etc/grafana/provisioning:ro
+      # Même tableau de bord que le chart Helm (une seule source).
+      - ../helm/ticketflow/files/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3001:3000"]
+    networks: [ticketflow]
+    depends_on: [prometheus]
+
+networks:
+  ticketflow: {}
+
+volumes:
+  pgdata: {}
+  rabbitdata: {}
+  kafkadata: {}
+  billets: {}
+  etcd1: {}
+  etcd2: {}
+  etcd3: {}

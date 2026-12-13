@@ -1,0 +1,24 @@
+TicketFlow {{ .Chart.AppVersion }} est déployé dans le namespace « {{ .Release.Namespace }} ».
+
+Suivre le démarrage (les services attendent PostgreSQL, RabbitMQ, etcd… puis deviennent « Ready ») :
+  kubectl -n {{ .Release.Namespace }} get pods -w
+
+{{- if .Values.ingress.actif }}
+
+Application : via l'Ingress « ticketflow » (classe {{ .Values.ingress.classe }}){{ with .Values.ingress.hote }}, hôte {{ . }}{{ end }}.
+  /      → interface web
+  /api   → gateway
+{{- end }}
+
+Outils d'administration (redirection de port) :
+  kubectl -n {{ .Release.Namespace }} port-forward svc/grafana 3001:3000        # http://localhost:3001
+  kubectl -n {{ .Release.Namespace }} port-forward svc/rabbitmq 15672:15672     # utilisateur {{ .Values.rabbitmq.utilisateur }}
+{{- if .Values.mailpit.actif }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/mailpit 8025:8025        # emails envoyés (billets)
+{{- end }}
+
+Mots de passe générés (jamais stockés dans le dépôt) :
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "ticketflow.secret" . }} -o jsonpath='{.data.grafana}' | base64 -d
+
+Autoscaling :
+  kubectl -n {{ .Release.Namespace }} get hpa -w

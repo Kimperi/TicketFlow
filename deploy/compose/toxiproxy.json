@@ -1,0 +1,8 @@
+[
+  {
+    "name": "inventaire",
+    "listen": "0.0.0.0:50052",
+    "upstream": "inventaire:50051",
+    "enabled": true
+  }
+]

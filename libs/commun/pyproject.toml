@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ticketflow-commun"
+version = "1.0.0"
+description = "Code partagé des microservices TicketFlow (logs, métriques, messagerie, outbox, stubs gRPC)"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.115.6",
+  "uvicorn[standard]==0.32.1",
+  "asyncpg==0.30.0",
+  "aio-pika==9.5.4",
+  "prometheus-client==0.21.1",
+  "httpx==0.28.1",
+  "grpcio==1.68.1",
+  "protobuf==5.29.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["commun*"]

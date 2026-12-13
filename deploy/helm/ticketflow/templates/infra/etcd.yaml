@@ -1,0 +1,109 @@
+{{- $ctx := dict "nom" "etcd" "racine" $ }}
+{{- $n := int .Values.etcd.membres }}
+{{- $membres := list }}
+{{- range $i := until $n }}
+{{- $membres = append $membres (printf "etcd-%d=http://etcd-%d.etcd:2380" $i $i) }}
+{{- end }}
+# Cluster etcd de {{ $n }} membres (consensus Raft, cours V.2) : quorum = {{ add (div $n 2) 1 }},
+# tolère {{ div (sub $n 1) 2 }} panne(s). Chaque membre a une identité stable (etcd-0, etcd-1…)
+# et son propre volume : c'est exactement le cas d'usage d'un StatefulSet.
+apiVersion: v1
+kind: Service
+metadata:
+  name: etcd
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true   # les membres doivent se joindre AVANT d'avoir un quorum
+  selector:
+    {{- include "ticketflow.selecteur" $ctx | nindent 4 }}
+  ports:
+    - { name: client, port: 2379 }
+    - { name: pair, port: 2380 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: etcd
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  serviceName: etcd
+  replicas: {{ $n }}
+  podManagementPolicy: Parallel   # démarrage simultané : nécessaire à l'amorçage du cluster
+  selector:
+    matchLabels:
+      {{- include "ticketflow.selecteur" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ticketflow.etiquettes" $ctx | nindent 8 }}
+    spec:
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, fsGroupChangePolicy: OnRootMismatch, seccompProfile: { type: RuntimeDefault } }
+      # Un membre par nœud si possible : la perte d'un nœud ne coûte qu'un membre.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "ticketflow.selecteur" $ctx | nindent 20 }}
+      containers:
+        - name: etcd
+          image: {{ .Values.etcd.image }}
+          env:
+            - name: NOM
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          command:
+            - /usr/local/bin/etcd
+            - --name=$(NOM)
+            - --data-dir=/var/lib/etcd/donnees
+            - --listen-client-urls=http://0.0.0.0:2379
+            - --advertise-client-urls=http://$(NOM).etcd:2379
+            - --listen-peer-urls=http://0.0.0.0:2380
+            - --initial-advertise-peer-urls=http://$(NOM).etcd:2380
+            - --initial-cluster={{ join "," $membres }}
+            - --initial-cluster-state=new
+            - --initial-cluster-token=ticketflow
+            - --listen-metrics-urls=http://0.0.0.0:2381
+          ports:
+            - { name: client, containerPort: 2379 }
+            - { name: pair, containerPort: 2380 }
+            - { name: metriques, containerPort: 2381 }
+          readinessProbe:      # /health : vrai seulement si le cluster a un quorum (leader élu)
+            httpGet: { path: /health, port: metriques }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:       # lecture locale (serializable) : le processus répond, quorum ou non
+            httpGet: { path: "/health?serializable=true", port: metriques }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 5
+          resources:
+            {{- toYaml .Values.etcd.resources | nindent 12 }}
+          securityContext:
+            {{- include "ticketflow.securiteConteneur" . | nindent 12 }}
+          volumeMounts:
+            - { name: donnees, mountPath: /var/lib/etcd }
+  volumeClaimTemplates:
+    - metadata: { name: donnees }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- include "ticketflow.classeStockage" . | nindent 8 }}
+        resources: { requests: { storage: {{ .Values.etcd.stockage }} } }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: etcd
+  labels:
+    {{- include "ticketflow.etiquettes" $ctx | nindent 4 }}
+spec:
+  maxUnavailable: 1   # ne jamais évincer volontairement 2 membres : le quorum serait perdu
+  selector:
+    matchLabels:
+      {{- include "ticketflow.selecteur" $ctx | nindent 6 }}
